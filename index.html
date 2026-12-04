@@ -801,7 +801,7 @@ const crossRoads = [
   path([[-68,72],[-52,68],[-36,65],[-28,57],[-27,52]])
 ];
 for(const [i,curve] of [mainRoad,...crossRoads].entries()){
-  const opening = i===0 ? 1500 : i===6 ? 1517 : i<4 ? 1750 : 1790;
+  const opening = i===0 || i===4 ? 1500 : i===6 ? 1517 : i<4 ? 1750 : 1790;
   const height=i===0||i===4?approach:ground;
   dated(strip(curve,2.85,roadMats.trail,.16,height), opening,1750+i*8);
   dated(strip(curve,i===0?4.5:3.7,roadMats.cobble,.16,height),Math.max(opening,1750+i*8),1960+i*9);
@@ -1011,27 +1011,164 @@ const carriages=carriageOffsets.map((offset,i)=>{
   return {g,offset,wheels};
 });
 
-const carLights=[];
-const cars = Array.from({length:4},(_,i)=>{
-  const g=dated(group(0,0,0),1960+i*6,2300+i*35);
-  mesh('box',flat,['#dbb05d','#667e78','#dcb79c','#9d5a48'][i],g,0,.48,0,1.16,.52,2.35);
-  mesh('box',flat,'#546867',g,0,.84,-.15,.93,.34,1.45);
-  mesh('box',flat,['#d7b36b','#778c7d','#d2ab86','#ac6855'][i],g,0,1.02,-.15,.96,.07,1.40);
+// 共用道路中心線。預取弧長等距樣點，讓不同鏡頭與更新頻率都沿同一條路移動。
+function trafficRoute(curve,from=0,to=1) {
+  const length=(to-from)*curve.getLength();
+  const steps=Math.ceil(length/.62);
+  const samples=Array.from({length:steps+1},(_,i)=>curve.getPointAt(lerp(from,to,i/steps)));
+  return {length,samples,steps};
+}
+const bridgeRoad=new T.CurvePath();
+bridgeRoad.add(mainRoad);
+bridgeRoad.add(new T.LineCurve3(vec(bridgeEntry,0,bridgeZ),vec(bridgeExit,0,bridgeZ)));
+bridgeRoad.add(crossRoads[3]);
+const townRoutes=[
+  {path:trafficRoute(bridgeRoad,.014,.985), start:1500, arterial:true},
+  {path:trafficRoute(crossRoads[0],.05,.29), start:1750},
+  {path:trafficRoute(crossRoads[1],.07,.95), start:1750},
+  {path:trafficRoute(crossRoads[2],.07,.56), start:1750},
+  {path:trafficRoute(crossRoads[4],.05,.35), start:1790},
+  {path:trafficRoute(crossRoads[4],.51,.93), start:1790},
+  {path:trafficRoute(path([[-37,-5.5],[-36,-.4],[-31,.1],[-27,-1.8]])), start:1750}
+];
+const riverRoute=trafficRoute(path(Array.from({length:24},(_,i)=>{
+  const z=-45+i*5;
+  return [riverX(z),z];
+})));
+const trafficRandom=seeded(190743);
+const trafficActors=[],cars=[];
+const headlights=pane.clone(), taillights=pane.clone();
+headlights.emissive.set('#ffeeaa');
+taillights.emissive.set('#f24e39');
+const carLights=[headlights,taillights];
+
+function trafficActor(kind,route,start,end,slot,rate){
+  const actor={kind,route,start,end,slot,rate,parts:[],position:vec(0,0,0),heading:0,visible:false};
+  trafficActors.push(actor);
+  return actor;
+}
+function modelPart(actor,kind,material,tint,x,y,z,w,h,d,rx=0,rz=0){
+  const p=part(kind,material,tint,x,y,z,w,h,d,0,rx,rz);
+  actor.parts.push(p);
+  return p;
+}
+function joint(p,hinge,side){
+  p.joint={hinge,side,y:p.y,z:p.z};
+}
+function footprint(actor,w,d){
+  modelPart(actor,'plane',contact,'#ffffff',0,.016,0,w,1,d);
+}
+const jackets=['#b65136','#e2ae47','#537d8b','#8e5561','#50755e','#d6cba4','#54638b'];
+const skins=['#b9815b','#e6bc90','#895c45','#efccab'];
+function outfit(actor,index) {
+  const coat=pick(jackets,trafficRandom()), skin=pick(skins,trafficRandom());
+  const trousers=index%3===0?'#66594c':'#415459';
+  const height=.92+trafficRandom()*.15;
+  actor.size=height;
+  footprint(actor,1.02,1.14);
+  modelPart(actor,'ball',flat,coat,0,1.03,0,.55,.75,.39);
+  modelPart(actor,'ball',flat,skin,0,1.60,.035,.38,.42,.36);
+  modelPart(actor,'ball',flat,index%4===0?'#b48a52':'#544638',0,1.76,0,.40,.22,.38);
+  if(index%4===0) modelPart(actor,'pipe',flat,'#bf975d',0,1.73,.02,.55,.065,.49);
+  if(index%3===0) modelPart(actor,'cone',flat,coat,0,.82,0,.67,.60,.52);
   for(const side of [-1,1]){
-    const head=mesh('box',pane,'#fffac0',g,.43*side,.49,1.16,.27,.15,.057,0,0,0,false);
-    const rear=mesh('box',pane,'#bf503b',g,.43*side,.49,-1.17,.25,.15,.07,0,0,0,false);
-    rear.material.emissive.set('#f34432');
-    carLights.push(head.material,rear.material);
-    for(const z of [-.76,.74]) mesh('pipe',flat,'#2d3532',g,side*.59,.27,z,.45,.15,.45,0,0,Math.PI/2);
+    joint(modelPart(actor,'box',flat,trousers,side*.135,.39,0,.18,.68,.18),.72,side);
+    joint(modelPart(actor,'box',flat,'#4e4338',side*.135,.095,.073,.195,.14,.32),.72,side);
+    joint(modelPart(actor,'ball',flat,coat,side*.28,1.06,.012,.16,.44,.185),1.26,-side);
+    joint(modelPart(actor,'ball',flat,skin,side*.28,.85,.045,.13,.16,.15),1.26,-side);
   }
-  return g;
+}
+function horseCart(actor,index){
+  footprint(actor,2.1,5.7);
+  const coat=['#956648','#58483c','#ad896a'][index%3];
+  modelPart(actor,'ball',flat,coat,0,1.16,1.28,.80,.85,1.60);
+  modelPart(actor,'ball',flat,coat,0,1.62,1.86,.49,.95,.60,-.29);
+  modelPart(actor,'ball',flat,coat,0,1.91,2.18,.45,.47,.74);
+  for(const side of [-1,1]){
+    modelPart(actor,'cone',flat,coat,side*.14,2.17,2.0,.13,.30,.14);
+    for(const z of [.79,1.75]){
+      joint(modelPart(actor,'beam',flat,'#514238',side*.24,.54,z,.16,.87,.18),.99,z>1?-side:side);
+    }
+    modelPart(actor,'box',wood,'#b49362',side*.46,.85,.14,.09,.12,1.95);
+    modelPart(actor,'box',wood,'#946745',side*.61,.98,-.87,.14,.42,1.91);
+    for(const z of [-1.51,-.22]){
+      modelPart(actor,'hoop',flat,'#564b3e',side*.69,.42,z,.88,.88,.88,0).ry=Math.PI/2;
+      modelPart(actor,'pipe',wood,'#ac8659',side*.68,.42,z,.69,.13,.69,0,Math.PI/2);
+    }
+  }
+  modelPart(actor,'box',wood,'#a1794f',0,.72,-.87,1.25,.23,1.96);
+  modelPart(actor,'box',flat,index%2?'#c7a469':'#887b57',0,1.07,-1.22,.88,.55,.75);
+  modelPart(actor,'ball',flat,'#597887',0,1.18,-.19,.46,.59,.37);
+  modelPart(actor,'ball',flat,'#d9aa80',0,1.63,-.17,.31,.33,.29);
+  modelPart(actor,'pipe',flat,'#b7955f',0,1.77,-.17,.48,.11,.44);
+}
+const paints=['#af5846','#548d86','#e7b459','#7694ab','#d2c6af','#7f906c'];
+function motorVehicle(actor,index){
+  const bus=index%7===2, van=!bus&&index%4===1;
+  const length=bus?4.65:van?3.10:2.55, width=bus?1.52:1.30;
+  const paint=paints[index%paints.length], roof=bus?'#d5d7bb':paint;
+  footprint(actor,width*1.4,length*1.17);
+  modelPart(actor,'rounded',flat,paint,0,.49,0,width,.55,length);
+  const cabin=bus?length*.97:van?length*.81:length*.62;
+  const high=bus?.91:van?.77:.46;
+  modelPart(actor,'rounded',flat,'#435f66',0,.75+high/2,-.12,width*.93,high,cabin);
+  modelPart(actor,'rounded',flat,roof,0,.78+high,-.12,width*.96,.10,cabin);
+  if(van) modelPart(actor,'box',flat,paint,0,1.08,-length*.22,width*.95,.75,length*.43);
+  for(const side of [-1,1]){
+    if(bus) for(let j=-2;j<=2;j++) modelPart(actor,'box',flat,paint,side*width*.47,1.20,j*.72,.07,.78,.095);
+    modelPart(actor,'box',headlights,'#f8e3a3',side*width*.32,.58,length*.5,.27,.16,.06);
+    modelPart(actor,'box',taillights,'#b84538',side*width*.32,.55,-length*.5,.25,.14,.05);
+    for(const z of [-length*.31,length*.31]) modelPart(actor,'pipe',flat,'#303937',side*width*.48,.28,z,.52,.16,.52,0,Math.PI/2);
+  }
+}
+function riverBoat(actor,index){
+  const ferry=index%3===2, cargo=index%3===1;
+  const width=ferry?1.95:cargo?1.77:1.27;
+  const length=ferry?5.7:cargo?5.2:3.9;
+  const hull=pick(['#945a41','#4d726a','#5c6e87','#ad774d'],trafficRandom());
+  modelPart(actor,'round',wood,hull,0,.09,0,width,.76,length);
+  modelPart(actor,'rounded',wood,'#c3a477',0,.34,0,width*.77,.13,length*.73);
+  if(ferry){
+    for(const x of [-.59,.59]) for(const z of [-1.43,1.43]) modelPart(actor,'beam',wood,'#8b7254',x,.90,z,.075,1.08,.08);
+    modelPart(actor,'rounded',flat,index%2?'#b77955':'#d3bf92',0,1.48,0,1.56,.13,3.53);
+  }
+  if(cargo) for(const z of [-1.33,-.48,.38]) modelPart(actor,'box',wood,'#ae8757',0,.67,z,1.1,.49,.70);
+  for(const z of ferry?[-.96,0,1.02]:[length*.23]){
+    modelPart(actor,'ball',flat,pick(jackets,trafficRandom()),0,.71,z,.42,.54,.34);
+    modelPart(actor,'ball',flat,'#deae83',0,1.08,z,.27,.30,.27);
+  }
+  modelPart(actor,'box',wood,'#dfc797',0,.46,-length*.34,width*.82,.11,.22);
+}
+// 依路段長度分配居民與車輛。每條車道以固定間距行駛，回程使用另一側。
+townRoutes.forEach((route,r)=>{
+  const pedestrianCount=[28,9,12,8,10,9,8][r];
+  for(let i=0;i<pedestrianCount;i++){
+    const start=Math.max(route.start,i<pedestrianCount*.42?1500:i<pedestrianCount*.78?1750:1930);
+    const actor=trafficActor('walker',route,start,Infinity,(i+.31+.15*trafficRandom())/pedestrianCount,1.26+trafficRandom()*.32);
+    outfit(actor,i+r);
+  }
+  const slots=[16,3,6,3,3,4,0][r];
+  for(let i=0;i<slots;i++){
+    const slot=(i+.27)/slots;
+    const firstMotor=1960+((i+r)%5===0?4:0);
+    let start=i%3===0?1500:i%3===1?1750:1960;
+    start=Math.max(route.start,start);
+    if(start<firstMotor){
+      const cart=trafficActor('cart',route,start,firstMotor,slot,2.15);
+      horseCart(cart,i+r);
+    }
+    const car=trafficActor('car',route,Math.max(firstMotor,start),Infinity,slot,4.35);
+    motorVehicle(car,i+r);
+    cars.push(car);
+  }
 });
-const boatRoute=path(Array.from({length:13},(_,i)=>{const z=-80+i*13;return [riverX(z),z];}));
-const boat=dated(group(0,RIVER_Y+.12,0),1760);
-mesh('round',wood,'#8b5b3d',boat,0,0,0,1.48,.70,4.41);
-mesh('box',wood,'#bd9f72',boat,0,.24,0,1.03,.15,2.99);
-mesh('box',flat,'#a47752',boat,0,.49,-.6,.94,.35,1.27);
-mesh('beam',wood,'#776449',boat,0,1.39,-.3,.10,2.6,.1);
+const boatYears=[1500,1755,1750,1500,1790,1810,1900,1960];
+boatYears.forEach((start,i)=>{
+  const actor=trafficActor('boat',riverRoute,start,Infinity,(i+.31)/boatYears.length,1.85);
+  actor.berthZ=[-42,-29,-16,-5,25,36,48,61][i];
+  actor.bank=i%2?1:-1;
+  riverBoat(actor,i);
+});
 
 const domeX=32,domeZ=-22;
 const dome=dated(group(domeX,ground(domeX,domeZ)-.05,domeZ),2150);
@@ -1140,6 +1277,7 @@ function register(p, mode) {
   euler.set(p.rx,p.ry,p.rz,'YXZ');
   p.rotation=new T.Quaternion().setFromEuler(euler);
 }
+trafficActors.forEach(actor=>actor.parts.forEach(p=>register(p,'traffic')));
 staticParts.forEach(p=>register(p,'static'));
 districtParts.forEach(({part:p})=>register(p,'dated'));
 buildings.forEach(b=>b.parts.forEach(p=>register(p,'dated')));
@@ -1148,9 +1286,9 @@ for(const batch of batches.values()){
   const instance = new T.InstancedMesh(geo[kind],mat,capacity);
   instance.count=0;
   instance.frustumCulled=mode==='static';
-  instance.castShadow=![pane,lampGlow,contact,snowMat].includes(mat);
+  instance.castShadow=mode!=='traffic'&&![pane,lampGlow,contact,snowMat].includes(mat);
   instance.receiveShadow=mat!==lampGlow&&mat!==contact;
-  if(mode==='dated') instance.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  if(mode!=='static') instance.instanceMatrix.setUsage(T.DynamicDrawUsage);
   batch.mesh=instance;
   scene.add(instance);
 }
@@ -1411,8 +1549,96 @@ function drive(g,curve,progress,height,reverse=false){
   g.position.set(p.x,height(p.x,p.z),p.z);
   g.rotation.y=Math.atan2(d.x,d.z)+(reverse?Math.PI:0);
 }
+// 路線兩端走半圓迴轉，前進與回程保持分道。距離可取負值，倒帶沿原路返回。
+function followLane(actor,route,distance,lane){
+  const length=route.length, turn=Math.PI*lane;
+  const cycle=2*(length+turn);
+  const trip=wrap(distance+actor.slot*cycle,cycle);
+  const inbound=trip>=length+turn;
+  const segment=inbound?trip-length-turn:trip;
+  const turning=segment>length;
+  const along=inbound?length-Math.min(segment,length):Math.min(segment,length);
+  const index=along/length*route.steps;
+  const low=Math.min(Math.floor(index),route.steps-1);
+  const a=route.samples[low], b=route.samples[low+1];
+  const angle=Math.atan2(b.x-a.x,b.z-a.z)+(inbound?Math.PI:0);
+  const theta=turning?(segment-length)/lane:0;
+  const lateral=lane*Math.cos(theta), forward=lane*Math.sin(theta);
+  actor.position.x=lerp(a.x,b.x,index-low)+Math.cos(angle)*lateral+Math.sin(angle)*forward;
+  actor.position.z=lerp(a.z,b.z,index-low)-Math.sin(angle)*lateral+Math.cos(angle)*forward;
+  actor.heading=angle-theta;
+}
+function moveStreetActor(actor,clock,vehicleDistance){
+  const p=actor.position;
+  if(actor.kind==='boat'){
+    followLane(actor,riverRoute,clock*actor.rate,4.95);
+    const ice=smooth(.23,.92,climate.snow);
+    const mooring=riverX(actor.berthZ)+actor.bank*riverW(actor.berthZ)*.85;
+    const dockAngle=Math.atan2(riverX(actor.berthZ+1)-riverX(actor.berthZ-1),2);
+    if(ice===1){
+      p.set(mooring,RIVER_Y+.07,actor.berthZ);
+      actor.heading=dockAngle;
+      return;
+    }
+    p.x=lerp(p.x,mooring,ice);
+    p.z=lerp(p.z,actor.berthZ,ice);
+    const angleDifference=wrap(dockAngle-actor.heading+Math.PI,TAU)-Math.PI;
+    actor.heading+=angleDifference*ice;
+    p.y=RIVER_Y+.07+Math.sin(clock*1.7+actor.slot*TAU)*.043*(1-ice);
+    return;
+  }
+  const pedestrian=actor.kind==='walker';
+  const lane=pedestrian?(actor.route.arterial?1.97:1.87):.80;
+  followLane(actor,actor.route.path,pedestrian?clock*actor.rate:vehicleDistance,lane);
+  const onBridge=actor.route.arterial&&p.x>=bridgeEntry&&p.x<=bridgeExit;
+  if(onBridge) p.y=bridgeY(p.x)+.074;
+  else p.y=(actor.route.arterial?approach(p.x,p.z):ground(p.x,p.z))+.25;
+}
+function drawStreetActor(actor,clock,vehicleDistance){
+  const pedestrian=actor.kind==='walker';
+  const stride=pedestrian?clock*actor.rate*5.7:vehicleDistance*3.15;
+  const swing=Math.sin(stride+actor.slot*TAU)*(pedestrian?.58:.36);
+  const size=actor.size||1;
+  rotation.setFromAxisAngle(UP,actor.heading);
+  position.copy(actor.position);
+  if(pedestrian) position.y+=Math.abs(swing)*.069;
+  scale.setScalar(size);
+  baseMatrix.compose(position,rotation,scale);
+  for(const p of actor.parts){
+    if(p.joint){
+      const j=p.joint, angle=swing*j.side, offset=j.y-j.hinge;
+      p.y=j.hinge+offset*Math.cos(angle);
+      p.z=j.z+offset*Math.sin(angle);
+      p.rotation.setFromEuler(euler.set(angle,p.ry,p.rz,'YXZ'));
+    }
+    insert(p,baseMatrix);
+  }
+}
+let streetIdle=0,vehicleIdleDistance=0,observeTown=!manualMotion;
+let lastStreetTime=NaN,lastStreetYear=NaN,lastIce=NaN;
+function updateStreets(){
+  const historicalTime=(year-1500)/6;
+  const clock=historicalTime+streetIdle;
+  if(clock===lastStreetTime&&year===lastStreetYear&&climate.snow===lastIce) return;
+  lastStreetTime=clock;
+  lastStreetYear=year;
+  lastIce=climate.snow;
+  // 同一路段的馬車與汽車維持車距，機動化後才提高全線行車速度。
+  const vehicleDistance=historicalTime*2.15+Math.max(0,(year-1970)/6)*2.20
+    +vehicleIdleDistance;
+  for(const b of batches.values()) if(b.mode==='traffic') b.index=0;
+  for(const actor of trafficActors){
+    actor.visible=year>=actor.start&&year<actor.end;
+    if(!actor.visible) continue;
+    moveStreetActor(actor,clock,vehicleDistance);
+    drawStreetActor(actor,clock,vehicleDistance);
+  }
+  flush('traffic');
+}
+
 let appliedTraffic=-1;
 function moveTraffic(){
+  updateStreets();
   if(appliedTraffic===year) return;
   if(train.visible){
     const t=wrap((year-1880)*.018+.25,1)*1.14-.07;
@@ -1424,18 +1650,6 @@ function moveTraffic(){
       drive(c.g,rail,clamp(p),railHeight);
       for(const w of c.wheels) w.rotation.x=-t*length/.34;
     }
-  }
-  const roadway=[mainRoad,crossRoads[0],crossRoads[3],crossRoads[4]];
-  for(const [i,g] of cars.entries()){
-    if(!g.visible) continue;
-    const t=wrap((year-1960)*(.045+i*.007)+.18+i*.21,1);
-    const back=t>.5;
-    drive(g,roadway[i],back?2-t*2:t*2,ground,back);
-    g.position.y+=.26;
-  }
-  if(boat.visible){
-    const t=wrap((year-1760)*.025+.18,1);
-    drive(boat,boatRoute,(1-Math.cos(t*TAU))*.5,()=>RIVER_Y+.10,t>.5);
   }
   for(const [i,g] of drones.entries()){
     if(!g.visible) continue;
@@ -1459,7 +1673,7 @@ const eraButtons=all('[data-year]');
 let currentEra=-1;
 let shownYear=-1;
 function updateTransport(){
-  $('#speed-display').textContent=speed===0?'已暫停':(speed<0?'倒帶 ':'播放 ')+Math.abs(speed)+'×';
+  $('#speed-display').textContent=speed===0?(observeTown?'定年觀察':'已暫停'):(speed<0?'倒帶 ':'播放 ')+Math.abs(speed)+'×';
   $('#play').setAttribute('aria-label',speed===0?'播放':'暫停');
   $('#play').title=(speed===0?'播放':'暫停')+'（空白鍵）';
   $('#play use').setAttribute('href',speed===0?'#i-play':'#i-pause');
@@ -1487,20 +1701,28 @@ function updateYear(){
   slider.style.setProperty('--pct',(year-1500)/10+'%');
   slider.value=year;
 }
-function seek(target){
+function seek(target,observe=false){
+  streetIdle=0;
+  vehicleIdleDistance=0;
+  observeTown=observe&&!manualMotion;
   year=clamp(target,1500,2500);
   speed=0;
   updateTransport();
   updateYear();
 }
 function setSpeed(v){
+  observeTown=false;
   if(v>0&&year>=2500) year=1500;
   if(v<0&&year<=1500) year=2500;
   speed=v;
   updateTransport();
 }
 slider.addEventListener('input',()=>seek(Number(slider.value)));
-eraButtons.forEach(b=>b.addEventListener('click',()=>seek(Number(b.dataset.year))));
+slider.addEventListener('change',()=>{
+  observeTown=!manualMotion;
+  updateTransport();
+});
+eraButtons.forEach(b=>b.addEventListener('click',()=>seek(Number(b.dataset.year),true)));
 speedOptions.forEach(b=>b.addEventListener('click',()=>setSpeed(Number(b.dataset.speed))));
 $('#play').addEventListener('click',()=>setSpeed(speed?0:1));
 all('[data-view]').forEach(b=>b.addEventListener('click',()=>frameView(b.dataset.view)));
@@ -1862,7 +2084,7 @@ function createSoundscape(context) {
     }else{
       whistleReady=true;
     }
-    motor(roadMotor,normalMotion?closest(cars):null,74,18,.038);
+    motor(roadMotor,(normalMotion||observeTown)?closest(cars):null,74,18,.038);
     motor(airMotor,normalMotion?closest(drones):null,193,27,.043);
 
     if(now>=nextTools && normalMotion && ongoing.length) {
@@ -2001,6 +2223,10 @@ renderer.setAnimationLoop(now=>{
   const dt=clamp((now-last)/1000,0,.08);
   last=now;
   envClock+=dt*(manualMotion?.55:1);
+  if(observeTown && speed===0){
+    streetIdle+=dt;
+    vehicleIdleDistance+=dt*(year<1970?2.15:4.35);
+  }
   if(speed!==0){
     year=clamp(year+dt*6*speed,1500,2500);
     if(year===1500||year===2500){speed=0;updateTransport();}
